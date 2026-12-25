@@ -4,19 +4,27 @@ const F = require("./format");
 const Limits = require("./limits");
 const SessionCost = require("./session-cost");
 const OpenKodoPrices = require("./openkodo-prices");
+const OpenKodoQuota = require("./openkodo-quota");
 const Prefs = require("./prefs");
 const C = require("./cost");
 
 module.exports = plugin.defineWindow((ctx) => {
   const System = ctx.GetService("System");
   const Sessions = ctx.GetService("Sessions");
+  const Secrets = ctx.GetService("Secrets");
   const prefs = Prefs.create(ctx);
   const openkodo = OpenKodoPrices.create(ctx, prefs);
+  const quota = OpenKodoQuota.create(ctx, prefs);
   const limits = Limits.create(ctx);
   const sessionCost = SessionCost.create(ctx, { openKodoPrices: openkodo });
   const clock = ctx.CreateSignal();
+  const uiState = ctx.CreateSignal();
   let disposed = false;
   let lastOnline = prefs.get().openkodoOnline;
+  let lastKodo = prefs.get().sidebarKodo;
+  let keyEd = null;
+  let keyState = { checked: false, has: false };
+  let quotaMsg = "";
 
   function now() {
     try {
@@ -25,7 +33,93 @@ module.exports = plugin.defineWindow((ctx) => {
     return Date.now();
   }
 
-  // Texto do tooltip e do chip de custo/tokens de uma sessão (compartilhado entre header e sidebar).
+  function fmtTime(ms) {
+    try { return new Date(ms).toLocaleString("pt-BR"); } catch (e) { return String(ms); }
+  }
+
+  function keyEditor() {
+    if (!keyEd && typeof ctx.CreateEditor === "function") {
+      try { keyEd = ctx.CreateEditor(""); } catch (e) { keyEd = null; }
+    }
+    return keyEd;
+  }
+
+  function secretsAvailable() {
+    if (!Secrets || typeof Secrets.GetAsync !== "function" || typeof Secrets.SetAsync !== "function") return false;
+    try {
+      return typeof Secrets.Available === "function" ? Secrets.Available() !== false : true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function readKeyState() {
+    if (!Secrets || typeof Secrets.GetAsync !== "function") {
+      keyState = { checked: true, has: false };
+      return;
+    }
+    try {
+      Promise.resolve(Secrets.GetAsync(OpenKodoQuota.KEY_NAME)).then(
+        (v) => {
+          keyState = { checked: true, has: typeof v === "string" && v.length > 0 };
+          try { uiState.Fire(); } catch (e) { /* ignore */ }
+        },
+        () => {
+          keyState = { checked: true, has: false };
+          try { uiState.Fire(); } catch (e) { /* ignore */ }
+        },
+      );
+    } catch (e) {
+      keyState = { checked: true, has: false };
+    }
+  }
+
+  function saveKey() {
+    if (!secretsAvailable()) {
+      quotaMsg = "Keychain indisponível: serviço Secrets não está acessível.";
+      try { uiState.Fire(); } catch (e) { /* ignore */ }
+      return;
+    }
+    const ed = keyEditor();
+    const raw = ed && typeof ed.Text === "function" ? String(ed.Text() || "").trim() : "";
+    if (!raw) {
+      quotaMsg = "Cole a chave ok_live_… primeiro.";
+      try { uiState.Fire(); } catch (e) { /* ignore */ }
+      return;
+    }
+    const run = async () => {
+      let ok = false;
+      try { ok = await Secrets.SetAsync(OpenKodoQuota.KEY_NAME, raw); } catch (e) { ok = false; }
+      if (ok) {
+        try { if (ed && typeof ed.SetText === "function") ed.SetText(""); } catch (e) { /* ignore */ }
+        keyState = { checked: true, has: true };
+        quotaMsg = "Chave salva no keychain.";
+        quota.keyUpdated();
+      } else {
+        quotaMsg = "Não foi possível salvar a chave no keychain.";
+      }
+      try { uiState.Fire(); } catch (e) { /* ignore */ }
+    };
+    if (typeof task !== "undefined" && task && typeof task.spawn === "function") task.spawn(run);
+    else Promise.resolve().then(run);
+  }
+
+  function removeKey() {
+    if (!Secrets || typeof Secrets.DeleteAsync !== "function") return;
+    const run = async () => {
+      let ok = false;
+      try { ok = await Secrets.DeleteAsync(OpenKodoQuota.KEY_NAME); } catch (e) { ok = false; }
+      keyState = { checked: true, has: false };
+      quotaMsg = ok ? "Chave removida." : "Não foi possível remover a chave.";
+      quota.keyUpdated();
+      quota.clear();
+      try { uiState.Fire(); } catch (e) { /* ignore */ }
+    };
+    if (typeof task !== "undefined" && task && typeof task.spawn === "function") task.spawn(run);
+    else Promise.resolve().then(run);
+  }
+
+  // Texto do tooltip e do chip de custo/tokens de uma sessão (cabeçalho da sessão).
   function sessionView(info, compact) {
     const sub = info.subagents && info.subagents.sessions > 0 ? info.subagents : null;
     const scope = sub ? "sessão + subagentes" : "sessão";
@@ -71,9 +165,54 @@ module.exports = plugin.defineWindow((ctx) => {
     return { costText, tokenText, chipText, help: lines.join("\n") };
   }
 
+  // Bloco de um provedor de cota (Go ou Kodo): cabeçalho + linhas 5h/Semana/Mês.
+  function meterSection(key, title, viewData, stale) {
+    const summaryHelp = viewData.windows.map((w) => w.label + ": " + w.resetHint).join("\n");
+    const rows = [
+      ui.row({ key: "head", w: "full", gap: 8, justify: "between", align: "end", mb: 2 }, [
+        ui.text(title, { size: 12, weight: "semibold", color: "text-base", noWrap: true }),
+        ui.text(viewData.resetText, { size: 11, color: "text-weak", truncate: true, shrink: true, textAlign: "end" }),
+      ]),
+    ];
+    for (const w of viewData.windows) {
+      rows.push(
+        ui.row({ key: w.key, w: "full", gap: 8, align: "center", help: w.resetHint, helpSide: "top" }, [
+          ui.text(w.label, { size: 11, color: "text-weak", noWrap: true, w: 44, help: w.resetHint, helpSide: "top" }),
+          ui.box({ key: w.key + ".track", grow: 1, w: 0, shrink: true, help: w.resetHint, helpSide: "top" }, [
+            ui.progressBar({
+              key: w.key + ".bar",
+              w: "full",
+              value: w.pct,
+              max: 100,
+              tone: w.tone,
+              height: 4,
+              label: w.label + ": " + w.pct + "% restante",
+              help: w.resetHint,
+              helpSide: "top",
+            }),
+          ]),
+          ui.text(String(w.pct) + "%", {
+            size: 11,
+            weight: "semibold",
+            color: w.textColor,
+            tabular: true,
+            textAlign: "end",
+            minW: 34,
+            noWrap: true,
+            help: w.resetHint,
+            helpSide: "top",
+          }),
+        ]),
+      );
+    }
+    return ui.col({ key, w: "full", gap: 6, help: summaryHelp, helpSide: "top", opacity: stale ? 0.5 : undefined }, rows);
+  }
+
   function render(view, props) {
     const p = prefs.get();
-    const _v = limits.changed.Version() + sessionCost.changed.Version() + clock.Version() + prefs.changed.Version();
+    const _v =
+      limits.changed.Version() + quota.changed.Version() + clock.Version() +
+      prefs.changed.Version() + uiState.Version();
     const dir = props && typeof props.directory === "string" ? props.directory : "";
     const sections = [];
 
@@ -82,93 +221,20 @@ module.exports = plugin.defineWindow((ctx) => {
       if (entry && entry.info !== undefined && entry.info !== null) {
         const go = F.extractGo(entry.info);
         const viewData = go ? F.buildView(go, now()) : null;
-        if (viewData) {
-          const stale = entry.stale === true;
-          const summaryHelp = viewData.windows.map((w) => w.label + ": " + w.resetHint).join("\n");
-          const goRows = [
-            ui.row({ key: "head", w: "full", gap: 8, justify: "between", align: "end", mb: 2 }, [
-              ui.text("Go", { size: 12, weight: "semibold", color: "text-base", noWrap: true }),
-              ui.text(viewData.resetText, { size: 11, color: "text-weak", truncate: true, shrink: true, textAlign: "end" }),
-            ]),
-          ];
-          for (const w of viewData.windows) {
-            goRows.push(
-              ui.row({ key: w.key, w: "full", gap: 8, align: "center", help: w.resetHint, helpSide: "top" }, [
-                ui.text(w.label, { size: 11, color: "text-weak", noWrap: true, w: 44, help: w.resetHint, helpSide: "top" }),
-                ui.box({ key: w.key + ".track", grow: 1, w: 0, shrink: true, help: w.resetHint, helpSide: "top" }, [
-                  ui.progressBar({
-                    key: w.key + ".bar",
-                    w: "full",
-                    value: w.pct,
-                    max: 100,
-                    tone: w.tone,
-                    height: 4,
-                    label: w.label + ": " + w.pct + "% restante",
-                    help: w.resetHint,
-                    helpSide: "top",
-                  }),
-                ]),
-                ui.text(String(w.pct) + "%", {
-                  size: 11,
-                  weight: "semibold",
-                  color: w.textColor,
-                  tabular: true,
-                  textAlign: "end",
-                  minW: 34,
-                  noWrap: true,
-                  help: w.resetHint,
-                  helpSide: "top",
-                }),
-              ]),
-            );
-          }
-          sections.push(
-            ui.col(
-              {
-                key: "go",
-                w: "full",
-                gap: 6,
-                help: summaryHelp,
-                helpSide: "top",
-                opacity: stale ? 0.5 : undefined,
-              },
-              goRows,
-            ),
-          );
-        }
+        if (viewData) sections.push(meterSection("go", "Go", viewData, entry.stale === true));
       }
     }
 
-    if (p.sidebarSession) {
-      let routed = null;
-      try {
-        routed = Sessions && typeof Sessions.Routed === "function" ? Sessions.Routed() : null;
-      } catch (e) {
-        routed = null;
-      }
-      if (routed && routed.id) {
-        const sEntry = sessionCost.want(routed.id, routed);
-        if (sEntry && sEntry.info) {
-          const sv = sessionView(sEntry.info, true);
-          const opacity = sEntry.stale ? 0.5 : undefined;
-          sections.push(
-            ui.col({ key: "session", w: "full", gap: 4, opacity, help: sv.help, helpSide: "top" }, [
-              ui.row({ key: "session.head", w: "full", gap: 8, justify: "between", align: "center" }, [
-                ui.text("Sessão", { size: 12, weight: "semibold", color: "text-base", noWrap: true }),
-                ui.text(sv.costText, { size: 11, weight: "semibold", color: "text-strong", tabular: true, textAlign: "end", noWrap: true }),
-              ]),
-              ui.row({ key: "session.tokens", w: "full", gap: 8, justify: "between", align: "center" }, [
-                ui.text("Tokens", { size: 11, color: "text-weak", noWrap: true }),
-                ui.text(sv.tokenText + " tok", { size: 11, color: "text-base", tabular: true, textAlign: "end", noWrap: true }),
-              ]),
-            ]),
-          );
-        }
+    if (p.sidebarKodo) {
+      const q = quota.want();
+      if (q && q.info) {
+        const viewData = OpenKodoQuota.buildView(q.info, now());
+        if (viewData) sections.push(meterSection("kodo", "Kodo", viewData, q.stale === true));
       }
     }
 
     if (!sections.length) return undefined;
-    return ui.col({ key: "sidebar-stats", w: "full", gap: 8, px: 8, pt: 8, pb: 6 }, sections);
+    return ui.col({ key: "sidebar-stats", w: "full", gap: 10, px: 8, pt: 8, pb: 6 }, sections);
   }
 
   function renderSessionCost(view, props) {
@@ -197,8 +263,11 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function renderSettings(view, props) {
     const p = prefs.get();
-    const _v = prefs.changed.Version() + openkodo.changed.Version();
+    const _v = prefs.changed.Version() + openkodo.changed.Version() + quota.changed.Version() + uiState.Version();
     const st = openkodo.status();
+    const qst = quota.status();
+    const canSecrets = secretsAvailable();
+
     let statusText = "Preços do OpenKodo: desligado";
     let statusColor = "text-weak";
     if (st.enabled) {
@@ -208,14 +277,27 @@ module.exports = plugin.defineWindow((ctx) => {
         statusText = "Falha ao buscar preços do OpenKodo: " + st.error;
         statusColor = "status-danger";
       } else if (st.at) {
-        let when = "";
-        try { when = new Date(st.at).toLocaleString("pt-BR"); } catch (e) { when = String(st.at); }
-        statusText = "Preços do OpenKodo: " + st.count + " modelos · atualizado " + when;
+        statusText = "Preços do OpenKodo: " + st.count + " modelos · atualizado " + fmtTime(st.at);
       } else {
         statusText = "Preços do OpenKodo: ainda não buscado";
       }
     }
-    const sw = (key, pref, title, desc, id) =>
+
+    let keyLine = "Chave OpenKodo: ";
+    if (!canSecrets) keyLine += "keychain do sistema indisponível (Secrets)";
+    else if (!keyState.checked) keyLine += "verificando…";
+    else keyLine += keyState.has ? "salva no keychain" : "não salva";
+    if (quotaMsg) keyLine += " · " + quotaMsg;
+
+    let quotaLine;
+    if (!p.sidebarKodo) quotaLine = "Cota do OpenKodo: widget desligado";
+    else if (qst.error) quotaLine = "Cota do OpenKodo: " + qst.error;
+    else if (qst.info) {
+      quotaLine = "Cota do OpenKodo: plano " + (qst.info.plan || "—") +
+        (qst.updatedAt ? " · atualizada " + fmtTime(qst.updatedAt) : "");
+    } else quotaLine = "Cota do OpenKodo: sem dados (salve a chave abaixo)";
+
+    const sw = (pref, title, desc, id) =>
       ui.settingsRow({ key: id + ".row", id: id, title: title, description: desc }, [
         ui.switch({
           key: id + ".sw",
@@ -223,20 +305,55 @@ module.exports = plugin.defineWindow((ctx) => {
           onChange: (ev) => prefs.set(pref, !!(ev && ev.checked)),
         }),
       ]);
+
+    const ed = keyEditor();
+    const fieldNode = ed
+      ? ui.field({ key: "openkodo-key.field", editor: ed, placeholder: "ok_live_…", secure: true, w: "full" })
+      : ui.text("Editor indisponível.", { key: "openkodo-key.noed", size: 12, color: "status-warning" });
+
+    const keyButtons = ui.row({ key: "openkodo-key.buttons", w: "full", gap: 8, align: "center" }, [
+      ui.button({
+        key: "openkodo-key.save",
+        text: "Salvar chave",
+        variant: "primary",
+        size: "small",
+        disabled: !canSecrets,
+        onPress: () => saveKey(),
+      }),
+      ui.button({
+        key: "openkodo-key.remove",
+        text: "Remover chave",
+        variant: "secondary",
+        size: "small",
+        disabled: !canSecrets || !keyState.has,
+        onPress: () => removeKey(),
+      }),
+    ]);
+
     return ui.col({ key: "sidebar-stats-settings", w: "full", gap: 16 }, [
       ui.settingsList({ key: "widgets", title: "Widgets ativos" }, [
-        sw("sidebarGo", "sidebarGo", "Limites do OpenCode Go — barra lateral", "Bloco 5h/Semana/Mês com reset e hover no rodapé da sidebar.", "widget-sidebar-go"),
-        sw("sidebarSession", "sidebarSession", "Sessão ativa — barra lateral", "Custo total e tokens da sessão ativa (com subagentes) no rodapé da sidebar.", "widget-sidebar-session"),
-        sw("headerCost", "headerCost", "Chip de custo/tokens — cabeçalho da sessão", "Custo estimado + tokens totais ao lado do contador de contexto.", "widget-header-cost"),
+        sw("sidebarGo", "Limites do OpenCode Go — barra lateral", "Bloco 5h/Semana/Mês com reset e hover no rodapé da sidebar.", "widget-sidebar-go"),
+        sw("sidebarKodo", "Cota do OpenKodo — barra lateral", "Bloco 5h/Semana/Mês do plano OpenKodo no rodapé da sidebar.", "widget-sidebar-kodo"),
+        sw("headerCost", "Chip de custo/tokens — cabeçalho da sessão", "Custo estimado + tokens totais ao lado do contador de contexto.", "widget-header-cost"),
       ]),
-      ui.settingsList({ key: "prices", title: "Preços" }, [
+      ui.settingsList({ key: "openkodo-list", title: "OpenKodo" }, [
         sw(
-          "openkodoOnline",
           "openkodoOnline",
           "Buscar preços do OpenKodo online",
           "Consulta https://api.openkodo.dev/api/public/models a cada 6 h (capability network). Preços definidos no opencode.jsonc têm prioridade.",
           "widget-openkodo-online",
         ),
+      ]),
+      ui.col({ key: "openkodo-key", w: "full", gap: 8 }, [
+        ui.text("Chave da API OpenKodo", { key: "openkodo-key.title", size: 13, weight: "medium", color: "text-strong" }),
+        ui.text(
+          "Usada para consultar a cota em api.openkodo.ai/api/plugin/usage. Fica guardada no keychain do sistema via Secrets do Rune.",
+          { key: "openkodo-key.desc", size: 12, color: "text-weak", wrap: true },
+        ),
+        fieldNode,
+        keyButtons,
+        ui.text(keyLine, { key: "openkodo-key.status", size: 12, color: canSecrets ? "text-weak" : "status-warning", wrap: true }),
+        ui.text(quotaLine, { key: "openkodo-key.quota", size: 12, color: qst.error ? "status-danger" : "text-weak", wrap: true }),
       ]),
       ui.row({ key: "prices-status", w: "full", gap: 10, align: "center" }, [
         ui.text(statusText, { key: "prices-status.text", size: 12, color: statusColor, grow: 1, shrink: true, wrap: true }),
@@ -259,11 +376,11 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddSettingsPage({
       id: "sidebar-stats",
       title: "Estatísticas da barra",
-      description: "Widgets de limites, custo e tokens no OpenCode Rune.",
+      description: "Widgets de limites, custo, tokens e cota OpenKodo no OpenCode Rune.",
       icon: "window-analytics",
       entries: [
         { id: "widget-sidebar-go", title: "Limites do OpenCode Go — barra lateral", keywords: "go sidebar limite quota" },
-        { id: "widget-sidebar-session", title: "Sessão ativa — barra lateral", keywords: "sessão custo tokens sidebar" },
+        { id: "widget-sidebar-kodo", title: "Cota do OpenKodo — barra lateral", keywords: "kodo openkodo quota sidebar" },
         { id: "widget-header-cost", title: "Chip de custo/tokens — cabeçalho", keywords: "cabeçalho header custo tokens" },
         { id: "widget-openkodo-online", title: "Preços do OpenKodo online", keywords: "openkodo preço preços online" },
       ],
@@ -271,7 +388,6 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
-  // Mudanças de preferência: revalida custo e liga/desliga a busca de preços do OpenKodo.
   prefs.changed.Connect(() => {
     sessionCost.invalidate();
     const p = prefs.get();
@@ -280,11 +396,14 @@ module.exports = plugin.defineWindow((ctx) => {
       if (p.openkodoOnline) openkodo.refresh();
       else openkodo.clear();
     }
+    if (p.sidebarKodo !== lastKodo) {
+      lastKodo = p.sidebarKodo;
+      if (!p.sidebarKodo) quota.clear();
+    }
   });
-  openkodo.changed.Connect(() => {
-    sessionCost.invalidate();
-  });
+  openkodo.changed.Connect(() => sessionCost.invalidate());
   if (prefs.get().openkodoOnline) openkodo.refresh();
+  readKeyState();
 
   if (ctx.Disposing && typeof ctx.Disposing.Connect === "function") {
     try {
@@ -292,7 +411,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (e) { /* ignore */ }
   }
 
-  // Atualiza o countdown dos resets sem precisar de novo fetch.
+  // Atualiza countdowns e revalida cota/preços periodicamente.
   if (typeof task !== "undefined" && task && typeof task.spawn === "function") {
     task.spawn(async () => {
       while (!disposed) {

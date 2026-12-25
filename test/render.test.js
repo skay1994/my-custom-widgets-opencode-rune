@@ -47,6 +47,10 @@ function loadPlugin(response, extraServices) {
     }),
     AddSlot: (slot) => slots.push(slot),
     AddSettingsPage: (page) => pages.push(page),
+    CreateEditor: (initial) => {
+      let text = typeof initial === "string" ? initial : "";
+      return { Text: () => text, SetText: (v) => { text = String(v); }, Changed: { Connect: () => ({ Disconnect() {} }) } };
+    },
   };
   const pending = [];
   const prevTask = global.task;
@@ -281,42 +285,36 @@ test("session header includes subagent sessions (recursively) in totals", async 
   assert.ok(urls.some((u) => u.includes("parentID=s2")));
 });
 
-test("sidebar shows active session cost and tokens even without Go limits", async () => {
-  const C = require("../cost");
-  const msg = {
-    type: "assistant",
-    model: { providerID: "openkodo", id: "deepseek-v4.1-flash-1214" },
-    cost: 0,
-    tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 10000, write: 0 } },
+test("sidebar shows OpenKodo quota with 5h/Semana/Mês and reset, no session cost section", async () => {
+  const seen = [];
+  const usage = {
+    plan: "Go",
+    plan_used_pct: 93,
+    window_5h_used_pct: 22,
+    window_7d_used_pct: 11,
+    resets_5h_at: new Date(NOW + 3_600_000).toISOString(),
+    resets_7d_at: new Date(NOW + 2 * 86_400_000).toISOString(),
+    period_end: new Date(NOW + 10 * 86_400_000).toISOString(),
   };
   const p = loadPlugin(
     (method, url) => {
       if (url.endsWith("/api/experimental/usage/limits")) return { ok: true, json: { data: null } };
-      if (url === "/api/model") return { ok: true, json: { data: [{ providerID: "openkodo", id: "deepseek-v4.1-flash-1214", cost: [] }] } };
-      if (url.includes("parentID=")) return { ok: true, json: { data: [], cursor: {} } };
-      if (url.includes("/message")) return { ok: true, json: { data: [msg], cursor: {} } };
       return { ok: true, json: { data: [] } };
     },
     {
-      Sessions: {
-        Routed: () => ({ id: "s1", messagesVersion: 1, busy: false }),
-        Get: () => ({ id: "s1", messagesVersion: 1, busy: false }),
-        Changed: { Connect: () => ({ Disconnect() {} }) },
+      Secrets: {
+        Available: () => true,
+        GetAsync: async (k) => (k === "openkodoApiKey" ? "ok_live_test" : null),
+        SetAsync: async () => true,
+        DeleteAsync: async () => true,
       },
       Http: {
-        FetchAsync: async () => ({
-          ok: true,
-          json: {
-            models: [{
-              code: "deepseek-v4.1-flash-1214",
-              is_active: true,
-              kind: "chat",
-              input_price_micros_per_mtok: 300000,
-              output_price_micros_per_mtok: 1200000,
-              cached_input_price_micros_per_mtok: 6000,
-            }],
-          },
-        }),
+        FetchAsync: async (req) => {
+          seen.push(req);
+          if (req.url.includes("api.openkodo.ai/api/plugin/usage")) return { ok: true, json: usage };
+          if (req.url.includes("api.openkodo.dev")) return { ok: true, json: { models: [] } };
+          return { ok: false, status: 404 };
+        },
       },
     },
   );
@@ -326,12 +324,15 @@ test("sidebar shows active session cost and tokens even without Go limits", asyn
   const tree = slot.render({}, {});
   const nodes = walk(tree);
   const texts = nodes.filter((n) => n.__node === "text").map((n) => n.args[0]);
-  const e = (1000 * 0.3 + 100 * 1.2 + 10000 * 0.006) / 1e6;
-  assert.ok(texts.includes("Sessão"), JSON.stringify(texts));
-  assert.ok(texts.includes("≈ " + C.fmtUsd(e)), JSON.stringify(texts));
-  assert.ok(texts.includes(C.fmtTokens(11100) + " tok"), JSON.stringify(texts));
-  const sessionSection = nodes.find((n) => n.__node === "col" && n.args[0] && n.args[0].key === "session");
-  assert.ok(sessionSection && typeof sessionSection.args[0].help === "string");
+  for (const wanted of ["Kodo", "Mês reseta em 10d", "5h", "Semana", "Mês", "78%", "89%", "7%"]) {
+    assert.ok(texts.includes(wanted), `esperado ${wanted} em ${JSON.stringify(texts)}`);
+  }
+  assert.ok(!texts.includes("Sessão"), "seção de sessão não deve aparecer na sidebar");
+  const bars = nodes.filter((n) => n.__node === "progressBar").map((n) => n.args[0]);
+  assert.deepEqual(bars.map((b) => [b.value, b.tone]), [[78, "neutral"], [89, "neutral"], [7, "danger"]]);
+  const req = seen.find((r) => r.url.includes("api/plugin/usage"));
+  assert.ok(req, "requisição de cota feita");
+  assert.equal(req.headers.Authorization, "Bearer ok_live_test");
 });
 
 test("settings page toggles widgets and online OpenKodo prices", async () => {
@@ -360,10 +361,10 @@ test("settings page toggles widgets and online OpenKodo prices", async () => {
   const nodes = walk(tree);
   const listTitles = nodes.filter((n) => n.__node === "settingsList").map((n) => n.args[0].title);
   assert.ok(listTitles.includes("Widgets ativos"));
-  assert.ok(listTitles.includes("Preços"));
+  assert.ok(listTitles.includes("OpenKodo"));
   const titles = nodes.filter((n) => n.__node === "settingsRow").map((n) => n.args[0].title);
   assert.ok(titles.includes("Limites do OpenCode Go — barra lateral"));
-  assert.ok(titles.includes("Sessão ativa — barra lateral"));
+  assert.ok(titles.includes("Cota do OpenKodo — barra lateral"));
   assert.ok(titles.includes("Chip de custo/tokens — cabeçalho da sessão"));
   assert.ok(titles.includes("Buscar preços do OpenKodo online"));
   const switches = nodes.filter((n) => n.__node === "switch");

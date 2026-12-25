@@ -3,7 +3,7 @@
 
 const DEFAULTS = {
   sidebarGo: true,
-  sidebarSession: true,
+  sidebarKodo: true,
   headerCost: true,
   openkodoOnline: true,
 };

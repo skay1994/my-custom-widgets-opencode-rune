@@ -5,7 +5,7 @@ Widgets nativos para **OpenCode Rune** (contrato de plugin `1.22`), em portuguê
 1. **Limites do OpenCode Go** no rodapé da barra lateral (`sidebar.footer`)
 2. **Custo total estimado + total de tokens da sessão** no cabeçalho da sessão (`session.header`)
 
-Plugin: `sidebar-stats` · versão **0.4.0** · id `sidebar-stats`.
+Plugin: `sidebar-stats` · versão **0.5.0** · id `sidebar-stats`.
 
 ---
 
@@ -21,7 +21,17 @@ Um bloco compacto no rodapé da barra lateral, no estilo do print de referência
 - **Hover:** o bloco inteiro mostra um tooltip com os três resets (`5h: Reseta em 1h`, `Semana: Reseta em 2d`, `Mês: Reseta em 3d 8h`); cada linha/barra mostra apenas o seu (`Reseta em 3d 8h` ou `Reseta em breve` quando falta menos de 1 minuto).
 - **Atualização:** lê `GET /api/experimental/usage/limits` ao montar e a cada 30 s enquanto o bloco está visível; o countdown é atualizado periodicamente.
 - **Estados:** sem conta Go / `data: null` → bloco oculto; falha depois de uma leitura válida → mantém o último valor esmaecido.
-- **Sessão ativa:** quando há uma sessão roteada na janela (`Sessions.Routed()`), o mesmo bloco mostra também `Sessão` com o custo total (`≈ $…`) e `Tokens` com o total (`… tok`), com o mesmo tooltip detalhado do chip do cabeçalho. Se não houver limites Go, só a seção da sessão aparece.
+### 3. Cota do OpenKodo — `sidebar.footer`
+
+Bloco `Kodo` no rodapé da sidebar, com o mesmo desenho do bloco Go:
+
+- consulta `GET https://api.openkodo.ai/api/plugin/usage` com `Authorization: Bearer <chave>`;
+- mostra `5h`, `Semana` e `Mês` com percentual **restante** (`100 - *_used_pct`), barras e cores de risco; o cabeçalho traz o reset da janela mais apertada (`Mês reseta em …`);
+- resets: `resets_5h_at`, `resets_7d_at` e `period_end`; tooltips iguais aos do bloco Go;
+- a chave fica no keychain do sistema via serviço `Secrets` do Rune (capability `secrets`), salva pela página de Settings; nunca vai para o Store nem para arquivos do plugin;
+- cache de 60 s; se a chave não existir, o widget fica oculto; em erro mantém o último valor esmaecido.
+
+> A barra lateral **não** mostra mais custo/tokens da sessão (essa informação fica somente no chip do cabeçalho).
 
 ### 2. Custo total e tokens da sessão — `session.header`
 
@@ -54,11 +64,11 @@ Provedores customizados definidos no `opencode.jsonc` (como `openkodo`) aparecem
 A página de Settings permite ligar/desligar individualmente o que fica ativo (as preferências ficam no Store global `prefs` do Rune):
 
 - **Limites do OpenCode Go — barra lateral** (`sidebarGo`)
-- **Sessão ativa — barra lateral** (`sidebarSession`)
+- **Cota do OpenKodo — barra lateral** (`sidebarKodo`)
 - **Chip de custo/tokens — cabeçalho da sessão** (`headerCost`)
 - **Buscar preços do OpenKodo online** (`openkodoOnline`)
 
-A página também mostra o status da busca de preços (modelos carregados, data/hora da atualização ou erro) e o botão **Atualizar preços agora**.
+A página também tem o campo **Chave da API OpenKodo** (salva no keychain via Secrets), botões **Salvar chave/Remover chave**, o status da cota (plano, última atualização ou erro) e o status dos preços online (modelos carregados, data/hora ou erro) com **Atualizar preços agora**.
 
 ---
 
@@ -71,9 +81,9 @@ A página também mostra o status da busca de preços (modelos carregados, data/
 - **Servidor local do OpenCode** conectado (a janela fala com o servidor local do Rune).
 - **Assinatura OpenCode Go** conectada para o widget de limites (senão o bloco fica oculto).
 - Nenhum Node.js/npm, bundler ou passo de build é necessário no Rune: o plugin é JavaScript CommonJS simples (`require("@opencode/plugin")`, `require("@opencode/ui")`).
-- Única capability declarada em `plugin.toml`: `network` (usada apenas para buscar o catálogo público de preços do OpenKodo quando ativado). Sem `process`, `workspace-write`, etc.
+- Capabilities declaradas em `plugin.toml`: `network` (busca online de preços/cota do OpenKodo) e `secrets` (guardar a chave do OpenKodo no keychain do sistema). Sem `process`, `workspace-write`, etc.
 - Nenhuma gravação de dados de sessão em disco; preferências ficam no Store do Rune (`prefs`, global).
-- Uma única requisição externa opcional: `GET https://api.openkodo.dev/api/public/models` para buscar os preços atuais do OpenKodo (a cada 6 h, somente com "Buscar preços do OpenKodo online" ativo; exige a capability `network`). Sem essa busca ou em falha, os preços do OpenKodo ficam indisponíveis até a próxima tentativa; demais provedores usam o catálogo local `/api/model`. Nenhuma telemetria ou envio de dados.
+- Requisições externas opcionais, só para OpenKodo: `GET https://api.openkodo.dev/api/public/models` (preços, a cada 6 h) e `GET https://api.openkodo.ai/api/plugin/usage` (cota, a cada 60 s, com a chave salva via Secrets). Nenhum dado seu é enviado além da chave de autenticação da própria OpenKodo; demais provedores usam o catálogo local `/api/model`. Nenhuma telemetria.
 
 ### Endpoints locais usados
 
@@ -130,13 +140,14 @@ E recarregue o plugin (ou reinicie o Rune), aceitando o novo prompt de confianç
 ## Estrutura
 
 ```text
-plugin.toml         manifesto Rune (id, versão, contrato 1.22, capability network, store prefs)
+plugin.toml         manifesto Rune (id, versão, contrato 1.22, capabilities network+secrets, store prefs)
 init.js             registra os slots sidebar.footer e session.header e desenha os widgets
 limits.js           cache/leitura de /api/experimental/usage/limits (30 s)
 format.js           normalização dos limites Go, tons, formatação de resets em pt-BR
 session-cost.js     coleta assíncrona de mensagens + subagentes e cache por sessão
 cost.js             cálculo de custo estimado (tabela /api/model + extras), agregados e formatação
 openkodo-prices.js  busca online/cache dos preços do provedor OpenKodo (sem valores fixos)
+openkodo-quota.js   cota do OpenKodo via /api/plugin/usage + chave no keychain (Secrets)
 prefs.js            preferências globais no Store do Rune (quais widgets ativos, busca online)
 test/               testes offline (node --test)
 README.md
@@ -150,7 +161,7 @@ Requer apenas Node.js (sem dependências npm):
 node --test test/*.test.js
 ```
 
-Suíte atual: **25 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (incluindo hover e seção de sessão), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, busca/cache/erro dos preços online do OpenKodo, página de Settings com toggles e estados de erro/ocioso.
+Suíte atual: **28 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (Go e cota OpenKodo, hover), cota OpenKodo (parse/reset/cache/erro), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, busca/cache/erro dos preços online do OpenKodo, página de Settings com toggles/chave e estados de erro/ocioso.
 
 ## Privacidade
 
