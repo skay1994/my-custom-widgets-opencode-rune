@@ -5,7 +5,7 @@ Widgets nativos para **OpenCode Rune** (contrato de plugin `1.22`), em portuguê
 1. **Limites do OpenCode Go** no rodapé da barra lateral (`sidebar.footer`)
 2. **Custo total estimado + total de tokens da sessão** no cabeçalho da sessão (`session.header`)
 
-Plugin: `sidebar-stats` · versão **0.2.2** · id `sidebar-stats`.
+Plugin: `sidebar-stats` · versão **0.3.0** · id `sidebar-stats`.
 
 ---
 
@@ -21,6 +21,7 @@ Um bloco compacto no rodapé da barra lateral, no estilo do print de referência
 - **Hover:** o bloco inteiro mostra um tooltip com os três resets (`5h: Reseta em 1h`, `Semana: Reseta em 2d`, `Mês: Reseta em 3d 8h`); cada linha/barra mostra apenas o seu (`Reseta em 3d 8h` ou `Reseta em breve` quando falta menos de 1 minuto).
 - **Atualização:** lê `GET /api/experimental/usage/limits` ao montar e a cada 30 s enquanto o bloco está visível; o countdown é atualizado periodicamente.
 - **Estados:** sem conta Go / `data: null` → bloco oculto; falha depois de uma leitura válida → mantém o último valor esmaecido.
+- **Sessão ativa:** quando há uma sessão roteada na janela (`Sessions.Routed()`), o mesmo bloco mostra também `Sessão` com o custo total (`≈ $…`) e `Tokens` com o total (`… tok`), com o mesmo tooltip detalhado do chip do cabeçalho. Se não houver limites Go, só a seção da sessão aparece.
 
 ### 2. Custo total e tokens da sessão — `session.header`
 
@@ -38,6 +39,15 @@ Chip no fim do cabeçalho da sessão, ao lado do contador de tokens do contexto:
   - média por resposta da sessão principal;
   - total de respostas na principal e número de subagentes.
 - **Atualização:** recalcula quando a sessão fica ociosa (não busca durante streaming); escuta mudanças das sessões e mantém o último valor esmaecido em falha.
+
+### Compatibilidade com OpenKodo (`providerID: openkodo`)
+
+Provedores customizados definidos no `opencode.jsonc` (como `openkodo`) aparecem em `/api/model` com `cost: []`, então o OpenCode registra `cost: 0`. Para o custo estimado continuar funcionando:
+
+- `openkodo-prices.js` embute a tabela de preços do catálogo público do OpenKodo (USD por 1M de tokens de entrada/saída/cache, incluindo tiers de contexto para GPT e Claude Haiku), capturada em 25/12/2026.
+- O fallback só é usado quando o catálogo não traz `cost` para o modelo; se você configurar `cost` no modelo do `opencode.jsonc`, o catálogo tem prioridade.
+- A tabela cobre os modelos OpenKodo ativos: DeepSeek V4.1 Flash 1017/1214/Economy/Economy 1214, DeepSeek V4 Pro 0813, GLM-5.3/Flash, MiniMax M4, Hunyuan hy4/hy4-flash/hy4.1-flash, Claude Fable 5.2/Sonnet 5.6/5.5/Opus 5.6/5.5/Haiku 5.5, GPT 6.2 Sol/Astra 6.2/6.3/Astra, GPT 6.1 Terra/6 Luna, Muse Ember 1.1/Glimmer 1.5, Beam 1.0 Contributor, SubQ Savant 1.4/1.5, Ergo 1.0, Mistral 5 Nano/Flash.
+- É uma estimativa: o OpenKodo pode aplicar preço de pico (ex.: DeepSeek 2x em janelas de pico); os valores embutidos são os preços base do catálogo.
 
 ---
 
@@ -114,6 +124,7 @@ limits.js           cache/leitura de /api/experimental/usage/limits (30 s)
 format.js           normalização dos limites Go, tons, formatação de resets em pt-BR
 session-cost.js     coleta assíncrona de mensagens + subagentes e cache por sessão
 cost.js             cálculo de custo estimado (tabela /api/model), agregados e formatação
+openkodo-prices.js  fallback de preços por modelo do provedor OpenKodo (USD/1M tokens)
 test/               testes offline (node --test)
 README.md
 ```
@@ -126,7 +137,7 @@ Requer apenas Node.js (sem dependências npm):
 node --test test/*.test.js
 ```
 
-Suíte atual: **19 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (incluindo hover), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers e estados de erro/ocioso.
+Suíte atual: **21 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (incluindo hover e seção de sessão), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, fallback OpenKodo e estados de erro/ocioso.
 
 ## Privacidade
 

@@ -15,7 +15,22 @@ test("buildPriceMap indexes models by provider/id and keeps cost arrays", () => 
   ]);
   assert.deepEqual(map["opencode-go/deepseek-v4.1-flash"], PRICES["opencode-go/deepseek-v4.1-flash"]);
   assert.equal(map["opencode/gpt-x"][0].input, 1);
-  assert.deepEqual(C.buildPriceMap(null), {});
+  // Preços embutidos do OpenKodo entram quando o catálogo não traz custo.
+  assert.ok(C.buildPriceMap(null)["openkodo/deepseek-v4.1-flash-1214"]);
+});
+
+test("OpenKodo fallback prices apply when catalog cost is empty and explicit catalog cost wins", () => {
+  const catalog = [
+    { providerID: "openkodo", id: "deepseek-v4.1-flash-1214", cost: [] },
+    { providerID: "openkodo", id: "gpt-6.2-sol", cost: [] },
+    { providerID: "openkodo", id: "MiniMax-M4", cost: [{ input: 99, output: 99, cache: { read: 0, write: 0 } }] },
+  ];
+  const map = C.buildPriceMap(catalog);
+  assert.equal(map["openkodo/deepseek-v4.1-flash-1214"][0].input, 0.3);
+  assert.equal(map["openkodo/deepseek-v4.1-flash-1214"][0].output, 1.2);
+  assert.equal(map["openkodo/deepseek-v4.1-flash-1214"][0].cache.read, 0.006);
+  assert.equal(map["openkodo/gpt-6.2-sol"][1].tier.size, 272000);
+  assert.equal(map["openkodo/MiniMax-M4"][0].input, 99);
 });
 
 test("estimateCost matches OpenCode's per-million formula", () => {

@@ -163,7 +163,7 @@ function create(ctx) {
     if (e.loading || disposed || !server) return;
     e.loading = true;
     const version = e.requestedVersion;
-    const priceMap = await loadPrices();
+    const priceMap = (await loadPrices()) || C.buildPriceMap(null);
     const base = "/api/session/" + (server.EncodeUri ? server.EncodeUri(sid) : encodeURIComponent(sid)) + "/message";
     let path = base + "?type=assistant&limit=200&order=desc";
     const msgs = [];

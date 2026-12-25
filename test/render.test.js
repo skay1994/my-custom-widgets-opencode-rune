@@ -103,8 +103,8 @@ test("sidebar slot renders Go block in pt-BR with remaining percentages and tone
   assert.deepEqual(pct, ["text-strong", "text-strong", "status-danger"]);
   const rows = nodes.filter((n) => n.__node === "row").map((n) => n.args[0]).filter((p) => p.key === "rolling" || p.key === "weekly" || p.key === "monthly");
   assert.deepEqual(rows.map((p) => p.help), ["Reseta em 1h", "Reseta em 2d", "Reseta em 3d 8h"]);
-  const block = nodes.find((n) => n.__node === "col" && n.args[0] && n.args[0].key === "sidebar-stats");
-  assert.equal(block.args[0].help, "5h: Reseta em 1h\nSemana: Reseta em 2d\nMês: Reseta em 3d 8h");
+  const goSection = nodes.find((n) => n.__node === "col" && n.args[0] && n.args[0].key === "go");
+  assert.equal(goSection.args[0].help, "5h: Reseta em 1h\nSemana: Reseta em 2d\nMês: Reseta em 3d 8h");
   const barsWithHelp = nodes.filter((n) => n.__node === "progressBar").every((n) => typeof n.args[0].help === "string");
   assert.equal(barsWithHelp, true);
 });
@@ -268,6 +268,44 @@ test("session header includes subagent sessions (recursively) in totals", async 
   const urls = p.calls.map((c) => c.url);
   assert.ok(urls.some((u) => u.includes("parentID=s1")));
   assert.ok(urls.some((u) => u.includes("parentID=s2")));
+});
+
+test("sidebar shows active session cost and tokens even without Go limits", async () => {
+  const C = require("../cost");
+  const msg = {
+    type: "assistant",
+    model: { providerID: "openkodo", id: "deepseek-v4.1-flash-1214" },
+    cost: 0,
+    tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 10000, write: 0 } },
+  };
+  const p = loadPlugin(
+    (method, url) => {
+      if (url.endsWith("/api/experimental/usage/limits")) return { ok: true, json: { data: null } };
+      if (url === "/api/model") return { ok: true, json: { data: [{ providerID: "openkodo", id: "deepseek-v4.1-flash-1214", cost: [] }] } };
+      if (url.includes("parentID=")) return { ok: true, json: { data: [], cursor: {} } };
+      if (url.includes("/message")) return { ok: true, json: { data: [msg], cursor: {} } };
+      return { ok: true, json: { data: [] } };
+    },
+    {
+      Sessions: {
+        Routed: () => ({ id: "s1", messagesVersion: 1, busy: false }),
+        Get: () => ({ id: "s1", messagesVersion: 1, busy: false }),
+        Changed: { Connect: () => ({ Disconnect() {} }) },
+      },
+    },
+  );
+  const slot = p.slots.find((s) => s.at === "sidebar.footer");
+  assert.equal(slot.render({}, {}), undefined);
+  await p.flush();
+  const tree = slot.render({}, {});
+  const nodes = walk(tree);
+  const texts = nodes.filter((n) => n.__node === "text").map((n) => n.args[0]);
+  const e = (1000 * 0.3 + 100 * 1.2 + 10000 * 0.006) / 1e6;
+  assert.ok(texts.includes("Sessão"), JSON.stringify(texts));
+  assert.ok(texts.includes("≈ " + C.fmtUsd(e)), JSON.stringify(texts));
+  assert.ok(texts.includes(C.fmtTokens(11100) + " tok"), JSON.stringify(texts));
+  const sessionSection = nodes.find((n) => n.__node === "col" && n.args[0] && n.args[0].key === "session");
+  assert.ok(sessionSection && typeof sessionSection.args[0].help === "string");
 });
 
 test("session cost does not fetch while the session is busy", async () => {
