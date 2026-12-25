@@ -1,6 +1,11 @@
 id = "sidebar-stats"
 name = "Estatísticas da barra"
-version = "0.3.0"
+version = "0.4.0"
 contract = "1.22"
 os = ["windows", "linux"]
-description = "Limites do OpenCode Go no rodapé da barra lateral e custo/tokens totais da sessão (com subagentes), em português."
+description = "Limites do OpenCode Go, custo/tokens da sessão e configuração de widgets no OpenCode Rune, em português."
+capabilities = ["network"]
+
+[[stores]]
+name = "prefs"
+scope = "global"

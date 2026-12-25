@@ -37,10 +37,16 @@ function loadPlugin(response, extraServices) {
   const system = { Now: () => NOW };
   let version = 0;
   const slots = [];
+  const pages = [];
   const ctx = {
     GetService: (name) => (name === "Server" ? server : name === "System" ? system : extras[name] || null),
-    CreateSignal: () => ({ Version: () => version, Fire: () => { version++; } }),
+    CreateSignal: () => ({
+      Version: () => version,
+      Fire: () => { version++; },
+      Connect: () => ({ Disconnect() {} }),
+    }),
     AddSlot: (slot) => slots.push(slot),
+    AddSettingsPage: (page) => pages.push(page),
   };
   const pending = [];
   const prevTask = global.task;
@@ -58,6 +64,7 @@ function loadPlugin(response, extraServices) {
   }
   return {
     slots,
+    pages,
     calls,
     async flush() {
       for (let i = 0; i < 8; i++) {
@@ -126,7 +133,11 @@ test("a request failure after data keeps the last reading and marks it stale", a
   };
   const ctx = {
     GetService: (name) => (name === "Server" ? server : name === "System" ? { Now: () => NOW } : null),
-    CreateSignal: () => ({ Version: () => version, Fire: () => { version++; } }),
+    CreateSignal: () => ({
+      Version: () => version,
+      Fire: () => { version++; },
+      Connect: () => ({ Disconnect() {} }),
+    }),
   };
   const store = Limits.create(ctx);
   const first = await store.refresh("");
@@ -292,6 +303,21 @@ test("sidebar shows active session cost and tokens even without Go limits", asyn
         Get: () => ({ id: "s1", messagesVersion: 1, busy: false }),
         Changed: { Connect: () => ({ Disconnect() {} }) },
       },
+      Http: {
+        FetchAsync: async () => ({
+          ok: true,
+          json: {
+            models: [{
+              code: "deepseek-v4.1-flash-1214",
+              is_active: true,
+              kind: "chat",
+              input_price_micros_per_mtok: 300000,
+              output_price_micros_per_mtok: 1200000,
+              cached_input_price_micros_per_mtok: 6000,
+            }],
+          },
+        }),
+      },
     },
   );
   const slot = p.slots.find((s) => s.at === "sidebar.footer");
@@ -306,6 +332,51 @@ test("sidebar shows active session cost and tokens even without Go limits", asyn
   assert.ok(texts.includes(C.fmtTokens(11100) + " tok"), JSON.stringify(texts));
   const sessionSection = nodes.find((n) => n.__node === "col" && n.args[0] && n.args[0].key === "session");
   assert.ok(sessionSection && typeof sessionSection.args[0].help === "string");
+});
+
+test("settings page toggles widgets and online OpenKodo prices", async () => {
+  let stored = {};
+  const listeners = [];
+  const Store = {
+    Value: () => ({
+      Get: () => stored,
+      Set: (v) => { stored = v; for (const fn of listeners) fn(v); },
+      Changed: { Connect: (fn) => { listeners.push(fn); return { Disconnect() {} }; } },
+    }),
+  };
+  const p = loadPlugin(
+    (method, url) => {
+      if (url.endsWith("/api/experimental/usage/limits")) return { ok: true, json: { data: { go: METERS } } };
+      return { ok: true, json: { data: [] } };
+    },
+    {
+      Store,
+      Http: { FetchAsync: async () => ({ ok: true, json: { models: [] } }) },
+    },
+  );
+  const page = p.pages.find((x) => x.id === "sidebar-stats");
+  assert.ok(page, "página de Settings registrada");
+  const tree = page.render({}, {});
+  const nodes = walk(tree);
+  const listTitles = nodes.filter((n) => n.__node === "settingsList").map((n) => n.args[0].title);
+  assert.ok(listTitles.includes("Widgets ativos"));
+  assert.ok(listTitles.includes("Preços"));
+  const titles = nodes.filter((n) => n.__node === "settingsRow").map((n) => n.args[0].title);
+  assert.ok(titles.includes("Limites do OpenCode Go — barra lateral"));
+  assert.ok(titles.includes("Sessão ativa — barra lateral"));
+  assert.ok(titles.includes("Chip de custo/tokens — cabeçalho da sessão"));
+  assert.ok(titles.includes("Buscar preços do OpenKodo online"));
+  const switches = nodes.filter((n) => n.__node === "switch");
+  assert.equal(switches.length, 4);
+  switches[0].args[0].onChange({ checked: false });
+  assert.equal(stored.sidebarGo, false);
+  switches[3].args[0].onChange({ checked: false });
+  assert.equal(stored.openkodoOnline, false);
+  const sidebar = p.slots.find((s) => s.at === "sidebar.footer");
+  sidebar.render({}, {});
+  await p.flush();
+  // Com sidebarGo desligado e sem sessão roteada, a sidebar não mostra o bloco Go.
+  assert.equal(sidebar.render({}, {}), undefined);
 });
 
 test("session cost does not fetch while the session is busy", async () => {

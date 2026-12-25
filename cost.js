@@ -1,5 +1,4 @@
-// Cálculo puro do custo médio estimado por resposta (tabela do catálogo de modelos).
-const OPENKODO_PRICES = require("./openkodo-prices");
+// Cálculo puro do custo estimado (tabela do catálogo de modelos).
 
 function num(v) {
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
@@ -9,10 +8,13 @@ function isObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function buildPriceMap(models) {
+function buildPriceMap(models, extra) {
   const map = {};
-  // Preços OpenKodo embutidos como fallback (o provedor customizado não traz `cost` no catálogo).
-  for (const id of Object.keys(OPENKODO_PRICES)) map["openkodo/" + id] = OPENKODO_PRICES[id];
+  if (isObject(extra)) {
+    for (const key of Object.keys(extra)) {
+      if (Array.isArray(extra[key]) && extra[key].length > 0) map[key] = extra[key];
+    }
+  }
   if (!Array.isArray(models)) return map;
   for (const m of models) {
     if (!isObject(m)) continue;

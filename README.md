@@ -5,7 +5,7 @@ Widgets nativos para **OpenCode Rune** (contrato de plugin `1.22`), em portuguê
 1. **Limites do OpenCode Go** no rodapé da barra lateral (`sidebar.footer`)
 2. **Custo total estimado + total de tokens da sessão** no cabeçalho da sessão (`session.header`)
 
-Plugin: `sidebar-stats` · versão **0.3.0** · id `sidebar-stats`.
+Plugin: `sidebar-stats` · versão **0.4.0** · id `sidebar-stats`.
 
 ---
 
@@ -44,10 +44,21 @@ Chip no fim do cabeçalho da sessão, ao lado do contador de tokens do contexto:
 
 Provedores customizados definidos no `opencode.jsonc` (como `openkodo`) aparecem em `/api/model` com `cost: []`, então o OpenCode registra `cost: 0`. Para o custo estimado continuar funcionando:
 
-- `openkodo-prices.js` embute a tabela de preços do catálogo público do OpenKodo (USD por 1M de tokens de entrada/saída/cache, incluindo tiers de contexto para GPT e Claude Haiku), capturada em 25/12/2026.
-- O fallback só é usado quando o catálogo não traz `cost` para o modelo; se você configurar `cost` no modelo do `opencode.jsonc`, o catálogo tem prioridade.
-- A tabela cobre os modelos OpenKodo ativos: DeepSeek V4.1 Flash 1017/1214/Economy/Economy 1214, DeepSeek V4 Pro 0813, GLM-5.3/Flash, MiniMax M4, Hunyuan hy4/hy4-flash/hy4.1-flash, Claude Fable 5.2/Sonnet 5.6/5.5/Opus 5.6/5.5/Haiku 5.5, GPT 6.2 Sol/Astra 6.2/6.3/Astra, GPT 6.1 Terra/6 Luna, Muse Ember 1.1/Glimmer 1.5, Beam 1.0 Contributor, SubQ Savant 1.4/1.5, Ergo 1.0, Mistral 5 Nano/Flash.
-- É uma estimativa: o OpenKodo pode aplicar preço de pico (ex.: DeepSeek 2x em janelas de pico); os valores embutidos são os preços base do catálogo.
+- `openkodo-prices.js` busca **online** o catálogo público `GET https://api.openkodo.dev/api/public/models` via serviço `Http` (capability `network`), converte os preços de micros USD/1M tokens e monta o mapa `openkodo/<modelo>` (incluindo tiers de contexto quando o modelo os publica). Nada fica fixo no código.
+- Cache em memória de 6 h por sucesso; em falha, tenta de novo em 5 min e mostra o erro em Settings. A busca pode ser desligada em **Settings → Estatísticas da barra**; o botão **Atualizar preços agora** força uma nova busca.
+- O catálogo local do OpenCode (`/api/model`) tem prioridade quando o modelo traz `cost` configurado no `opencode.jsonc`.
+- É uma estimativa baseada nos preços do catálogo do OpenKodo; promoções, picos ou mudanças de preço podem variar.
+
+### Tela de configuração — Settings → Estatísticas da barra
+
+A página de Settings permite ligar/desligar individualmente o que fica ativo (as preferências ficam no Store global `prefs` do Rune):
+
+- **Limites do OpenCode Go — barra lateral** (`sidebarGo`)
+- **Sessão ativa — barra lateral** (`sidebarSession`)
+- **Chip de custo/tokens — cabeçalho da sessão** (`headerCost`)
+- **Buscar preços do OpenKodo online** (`openkodoOnline`)
+
+A página também mostra o status da busca de preços (modelos carregados, data/hora da atualização ou erro) e o botão **Atualizar preços agora**.
 
 ---
 
@@ -60,8 +71,9 @@ Provedores customizados definidos no `opencode.jsonc` (como `openkodo`) aparecem
 - **Servidor local do OpenCode** conectado (a janela fala com o servidor local do Rune).
 - **Assinatura OpenCode Go** conectada para o widget de limites (senão o bloco fica oculto).
 - Nenhum Node.js/npm, bundler ou passo de build é necessário no Rune: o plugin é JavaScript CommonJS simples (`require("@opencode/plugin")`, `require("@opencode/ui")`).
-- Nenhuma capability declarada em `plugin.toml` (sem `network`, `process`, `workspace-write`, etc.).
-- Nenhuma gravação em disco, nenhuma telemetria e nenhuma chamada à internet externa — apenas `GET` no servidor local do Rune.
+- Única capability declarada em `plugin.toml`: `network` (usada apenas para buscar o catálogo público de preços do OpenKodo quando ativado). Sem `process`, `workspace-write`, etc.
+- Nenhuma gravação de dados de sessão em disco; preferências ficam no Store do Rune (`prefs`, global).
+- Uma única requisição externa opcional: `GET https://api.openkodo.dev/api/public/models` para buscar os preços atuais do OpenKodo (a cada 6 h, somente com "Buscar preços do OpenKodo online" ativo; exige a capability `network`). Sem essa busca ou em falha, os preços do OpenKodo ficam indisponíveis até a próxima tentativa; demais provedores usam o catálogo local `/api/model`. Nenhuma telemetria ou envio de dados.
 
 ### Endpoints locais usados
 
@@ -118,13 +130,14 @@ E recarregue o plugin (ou reinicie o Rune), aceitando o novo prompt de confianç
 ## Estrutura
 
 ```text
-plugin.toml         manifesto Rune (id, versão, contrato 1.22, sem capabilities)
+plugin.toml         manifesto Rune (id, versão, contrato 1.22, capability network, store prefs)
 init.js             registra os slots sidebar.footer e session.header e desenha os widgets
 limits.js           cache/leitura de /api/experimental/usage/limits (30 s)
 format.js           normalização dos limites Go, tons, formatação de resets em pt-BR
 session-cost.js     coleta assíncrona de mensagens + subagentes e cache por sessão
-cost.js             cálculo de custo estimado (tabela /api/model), agregados e formatação
-openkodo-prices.js  fallback de preços por modelo do provedor OpenKodo (USD/1M tokens)
+cost.js             cálculo de custo estimado (tabela /api/model + extras), agregados e formatação
+openkodo-prices.js  busca online/cache dos preços do provedor OpenKodo (sem valores fixos)
+prefs.js            preferências globais no Store do Rune (quais widgets ativos, busca online)
 test/               testes offline (node --test)
 README.md
 ```
@@ -137,11 +150,12 @@ Requer apenas Node.js (sem dependências npm):
 node --test test/*.test.js
 ```
 
-Suíte atual: **21 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (incluindo hover e seção de sessão), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, fallback OpenKodo e estados de erro/ocioso.
+Suíte atual: **25 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (incluindo hover e seção de sessão), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, busca/cache/erro dos preços online do OpenKodo, página de Settings com toggles e estados de erro/ocioso.
 
 ## Privacidade
 
 - Lê dados locais do Rune/servidor local: limites Go, catálogo de modelos, tokens/custo das mensagens de assistente da sessão e metadados das sessões filhas.
+- Busca online opcional e somente leitura em `https://api.openkodo.dev/api/public/models` (catálogo público de preços do OpenKodo), controlada pelo switch nas configurações; nenhum dado seu é enviado nessa requisição.
 - Não lê conteúdo de prompts, arquivos do projeto nem credenciais.
 - Não grava em disco; estado em memória reinicia com o plugin.
 - Não faz requisições externas.

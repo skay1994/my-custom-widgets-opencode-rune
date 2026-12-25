@@ -9,15 +9,16 @@ const RETRY_MS = 15_000;
 const MAX_SUBAGENT_SESSIONS = 300;
 const CHILD_PAGE_SIZE = 200;
 
-function create(ctx) {
+function create(ctx, options) {
   const server = ctx.GetService("Server");
   const sessions = ctx.GetService("Sessions");
   const system = ctx.GetService("System");
+  const extraPrices = options && options.openKodoPrices ? options.openKodoPrices : null;
   const changed = ctx.CreateSignal();
   const entries = new Map();
-  let prices = null;
-  let pricesAt = 0;
-  let pricesLoading = null;
+  let catalog = null;
+  let catalogAt = 0;
+  let catalogLoading = null;
   let disposed = false;
 
   function now() {
@@ -48,24 +49,32 @@ function create(ctx) {
     return e;
   }
 
-  async function loadPrices() {
-    if (prices && now() - pricesAt < PRICE_TTL) return prices;
-    if (pricesLoading) return pricesLoading;
-    pricesLoading = (async () => {
+  async function loadCatalog() {
+    if (catalog && now() - catalogAt < PRICE_TTL) return catalog;
+    if (catalogLoading) return catalogLoading;
+    catalogLoading = (async () => {
       try {
         const res = await server.RequestAsync("GET", "/api/model");
         if (res && res.ok === true && res.json) {
           const list = Array.isArray(res.json) ? res.json : Array.isArray(res.json.data) ? res.json.data : null;
           if (list) {
-            prices = C.buildPriceMap(list);
-            pricesAt = now();
+            catalog = list;
+            catalogAt = now();
           }
         }
       } catch (e) { /* mantém o último catálogo conhecido */ }
-      pricesLoading = null;
-      return prices;
+      catalogLoading = null;
+      return catalog;
     })();
-    return pricesLoading;
+    return catalogLoading;
+  }
+
+  async function loadPrices() {
+    const [list, extra] = await Promise.all([
+      loadCatalog(),
+      extraPrices && typeof extraPrices.prices === "function" ? extraPrices.prices() : {},
+    ]);
+    return C.buildPriceMap(list, extra || {});
   }
 
   function enc(text) {
@@ -163,7 +172,7 @@ function create(ctx) {
     if (e.loading || disposed || !server) return;
     e.loading = true;
     const version = e.requestedVersion;
-    const priceMap = (await loadPrices()) || C.buildPriceMap(null);
+    const priceMap = await loadPrices();
     const base = "/api/session/" + (server.EncodeUri ? server.EncodeUri(sid) : encodeURIComponent(sid)) + "/message";
     let path = base + "?type=assistant&limit=200&order=desc";
     const msgs = [];
@@ -273,7 +282,17 @@ function create(ctx) {
     } catch (e) { /* ignore */ }
   }
 
-  return { changed, want, load };
+  function invalidate() {
+    for (const e of entries.values()) {
+      e.computedFor = undefined;
+      e.loadedAt = undefined;
+      e.retryAt = 0;
+      e.retryVersion = undefined;
+    }
+    try { changed.Fire(); } catch (e) { /* ignore */ }
+  }
+
+  return { changed, want, load, invalidate };
 }
 
 module.exports = { create };
