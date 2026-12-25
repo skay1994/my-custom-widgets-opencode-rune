@@ -3,9 +3,12 @@
 Widgets nativos para **OpenCode Rune** (contrato de plugin `1.22`), em português:
 
 1. **Limites do OpenCode Go** no rodapé da barra lateral (`sidebar.footer`)
-2. **Custo total estimado + total de tokens da sessão** no cabeçalho da sessão (`session.header`)
+2. **Cota do OpenKodo** no rodapé da barra lateral (`sidebar.footer`)
+3. **Custo total estimado + total de tokens da sessão** no cabeçalho da sessão (`session.header`)
 
-Plugin: `sidebar-stats` · versão **0.5.0** · id `sidebar-stats`.
+Preços de modelos são padronizados por um **price-book** único, com fontes registráveis (OpenCode local, OpenKodo online e futuras).
+
+Plugin: `sidebar-stats` · versão **0.6.0** · id `sidebar-stats`.
 
 ---
 
@@ -21,7 +24,8 @@ Um bloco compacto no rodapé da barra lateral, no estilo do print de referência
 - **Hover:** o bloco inteiro mostra um tooltip com os três resets (`5h: Reseta em 1h`, `Semana: Reseta em 2d`, `Mês: Reseta em 3d 8h`); cada linha/barra mostra apenas o seu (`Reseta em 3d 8h` ou `Reseta em breve` quando falta menos de 1 minuto).
 - **Atualização:** lê `GET /api/experimental/usage/limits` ao montar e a cada 30 s enquanto o bloco está visível; o countdown é atualizado periodicamente.
 - **Estados:** sem conta Go / `data: null` → bloco oculto; falha depois de uma leitura válida → mantém o último valor esmaecido.
-### 3. Cota do OpenKodo — `sidebar.footer`
+
+### 2. Cota do OpenKodo — `sidebar.footer`
 
 Bloco `Kodo` no rodapé da sidebar, com o mesmo desenho do bloco Go:
 
@@ -33,7 +37,7 @@ Bloco `Kodo` no rodapé da sidebar, com o mesmo desenho do bloco Go:
 
 > A barra lateral **não** mostra mais custo/tokens da sessão (essa informação fica somente no chip do cabeçalho).
 
-### 2. Custo total e tokens da sessão — `session.header`
+### 3. Custo total e tokens da sessão — `session.header`
 
 Chip no fim do cabeçalho da sessão, ao lado do contador de tokens do contexto:
 
@@ -52,23 +56,32 @@ Chip no fim do cabeçalho da sessão, ao lado do contador de tokens do contexto:
 
 ### Compatibilidade com OpenKodo (`providerID: openkodo`)
 
-Provedores customizados definidos no `opencode.jsonc` (como `openkodo`) aparecem em `/api/model` com `cost: []`, então o OpenCode registra `cost: 0`. Para o custo estimado continuar funcionando:
+### Busca de preços padronizada — `price-book.js`
 
-- `openkodo-prices.js` busca **online** o catálogo público `GET https://api.openkodo.dev/api/public/models` via serviço `Http` (capability `network`), converte os preços de micros USD/1M tokens e monta o mapa `openkodo/<modelo>` (incluindo tiers de contexto quando o modelo os publica). Nada fica fixo no código.
-- Cache em memória de 6 h por sucesso; em falha, tenta de novo em 5 min e mostra o erro em Settings. A busca pode ser desligada em **Settings → Estatísticas da barra**; o botão **Atualizar preços agora** força uma nova busca.
-- O catálogo local do OpenCode (`/api/model`) tem prioridade quando o modelo traz `cost` configurado no `opencode.jsonc`.
-- É uma estimativa baseada nos preços do catálogo do OpenKodo; promoções, picos ou mudanças de preço podem variar.
+Provedores customizados definidos no `opencode.jsonc` (como `openkodo`) aparecem em `/api/model` com `cost: []`, então o OpenCode registra `cost: 0`. Para o custo estimado continuar funcionando, todos os preços passam por um **price-book** único:
+
+- **Interface de fonte:** `{ id, label, priority, enabled(), prices() → Promise<mapa>, refresh(), status(), changed? }`. Fontes são registradas com `priceBook.register(fonte)`; a de maior `priority` vence quando o mesmo `provider/model` aparece em mais de uma (a fonte secundária preenche o que falta). Fontes `enabled() === false` são ignoradas.
+- **`opencode-prices.js`** (priority 100): lê o catálogo local `GET /api/model`, cache de 5 min (retry em 60 s em falha) e monta o mapa de todos os provedores com `cost` definido no `opencode.jsonc`.
+- **`openkodo-prices.js`** (priority 50): busca **online** o catálogo público `GET https://api.openkodo.dev/api/public/models` via serviço `Http` (capability `network`), converte micros USD/1M tokens, inclui tiers de contexto quando publicados e monta `openkodo/<modelo>`. Cache em memória de 6 h por sucesso; em falha, tenta de novo em 5 min. Nada fica fixo no código.
+- **Próximas fontes** (outro provedor, planilha local, etc.) só precisam implementar a mesma interface e chamar `priceBook.register(...)` — cálculo de custo, Settings e sessão já usam o book.
+- A busca online do OpenKodo pode ser desligada em **Settings → Estatísticas da barra**; o botão **Atualizar preços** força uma nova busca.
+- É uma estimativa baseada nos preços do catálogo; promoções, picos ou mudanças de preço podem variar.
 
 ### Tela de configuração — Settings → Estatísticas da barra
 
-A página de Settings permite ligar/desligar individualmente o que fica ativo (as preferências ficam no Store global `prefs` do Rune):
+A página é dividida em **seções recolhíveis** por provedor/serviço:
 
-- **Limites do OpenCode Go — barra lateral** (`sidebarGo`)
-- **Cota do OpenKodo — barra lateral** (`sidebarKodo`)
-- **Chip de custo/tokens — cabeçalho da sessão** (`headerCost`)
-- **Buscar preços do OpenKodo online** (`openkodoOnline`)
+- **OpenCode** (accordion):
+  - `Limites do OpenCode Go — barra lateral` (`sidebarGo`)
+  - `Chip de custo/tokens — cabeçalho da sessão` (`headerCost`)
+  - status dos preços do catálogo local.
+- **OpenKodo** (accordion):
+  - `Cota do OpenKodo — barra lateral` (`sidebarKodo`)
+  - `Buscar preços do OpenKodo online` (`openkodoOnline`) + status e botão **Atualizar preços**
+  - **Chave da API OpenKodo**: campo mascarado + botões **Salvar chave/Remover chave** (keychain via `Secrets`), com o texto explicando por que é pedida outra chave: o OpenCode guarda a chave do provedor no cofre interno e não a expõe a plugins de GUI; o Rune também só oferece ao plugin um keychain isolado (`opencode.plugin.sidebar-stats`). Pode ser a mesma chave `ok_live_…` já usada no OpenCode; serve só para ler `GET https://api.openkodo.ai/api/plugin/usage` (somente leitura). Nunca vai para o Store nem para arquivos do plugin.
+  - status da cota (plano, última atualização ou erro).
 
-A página também tem o campo **Chave da API OpenKodo** (salva no keychain via Secrets), botões **Salvar chave/Remover chave**, o status da cota (plano, última atualização ou erro) e o status dos preços online (modelos carregados, data/hora ou erro) com **Atualizar preços agora**.
+As preferências ficam no Store global `prefs` do Rune.
 
 ---
 
@@ -77,7 +90,7 @@ A página também tem o campo **Chave da API OpenKodo** (salva no keychain via S
 ### Ambiente
 
 - **OpenCode Rune (Desktop)** com suporte ao contrato de plugin **`1.22`**.
-  - Testado em **opencode-rune 2.6.6 (stable)** no Linux x86_64 (CachyOS).
+  - Testado em **opencode-rune 2.6.7 (stable)** no Linux x86_64 (CachyOS).
 - **Servidor local do OpenCode** conectado (a janela fala com o servidor local do Rune).
 - **Assinatura OpenCode Go** conectada para o widget de limites (senão o bloco fica oculto).
 - Nenhum Node.js/npm, bundler ou passo de build é necessário no Rune: o plugin é JavaScript CommonJS simples (`require("@opencode/plugin")`, `require("@opencode/ui")`).
@@ -145,8 +158,10 @@ init.js             registra os slots sidebar.footer e session.header e desenha 
 limits.js           cache/leitura de /api/experimental/usage/limits (30 s)
 format.js           normalização dos limites Go, tons, formatação de resets em pt-BR
 session-cost.js     coleta assíncrona de mensagens + subagentes e cache por sessão
-cost.js             cálculo de custo estimado (tabela /api/model + extras), agregados e formatação
-openkodo-prices.js  busca online/cache dos preços do provedor OpenKodo (sem valores fixos)
+cost.js             cálculo de custo estimado, agregados e formatação
+price-book.js       registro de fontes de preços e merge por prioridade (padronizado)
+opencode-prices.js  fonte OpenCode: catálogo local /api/model com cache
+openkodo-prices.js  fonte OpenKodo: busca online/cache dos preços (sem valores fixos)
 openkodo-quota.js   cota do OpenKodo via /api/plugin/usage + chave no keychain (Secrets)
 prefs.js            preferências globais no Store do Rune (quais widgets ativos, busca online)
 test/               testes offline (node --test)
@@ -161,15 +176,15 @@ Requer apenas Node.js (sem dependências npm):
 node --test test/*.test.js
 ```
 
-Suíte atual: **28 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (Go e cota OpenKodo, hover), cota OpenKodo (parse/reset/cache/erro), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, busca/cache/erro dos preços online do OpenKodo, página de Settings com toggles/chave e estados de erro/ocioso.
+Suíte atual: **29 testes** cobrindo normalização dos limites Go, tons e thresholds, formatação de tempo, render do slot `sidebar.footer` (Go e cota OpenKodo, hover), cota OpenKodo (parse/reset/cache/erro), paginação de mensagens e subagentes recursivos no `session.header`, cálculo de custo/tiers, busca/cache/erro dos preços online do OpenKodo, price-book (prioridade/fontes desligadas/status), página de Settings (accordions OpenCode/OpenKodo, toggles/chave, texto do motivo) e estados de erro/ocioso.
 
 ## Privacidade
 
 - Lê dados locais do Rune/servidor local: limites Go, catálogo de modelos, tokens/custo das mensagens de assistente da sessão e metadados das sessões filhas.
 - Busca online opcional e somente leitura em `https://api.openkodo.dev/api/public/models` (catálogo público de preços do OpenKodo), controlada pelo switch nas configurações; nenhum dado seu é enviado nessa requisição.
-- Não lê conteúdo de prompts, arquivos do projeto nem credenciais.
-- Não grava em disco; estado em memória reinicia com o plugin.
-- Não faz requisições externas.
+- Consulta `GET https://api.openkodo.ai/api/plugin/usage` com a chave salva via `Secrets` (keychain do sistema) para exibir a cota do OpenKodo; só o header de autorização é enviado.
+- Não lê conteúdo de prompts, arquivos do projeto nem credenciais do OpenCode.
+- Não grava em disco; estado em memória reinicia com o plugin (a chave fica só no keychain do sistema).
 
 ## Limitações conhecidas
 
@@ -177,4 +192,5 @@ Suíte atual: **28 testes** cobrindo normalização dos limites Go, tons e thres
 - Subagentes entram com o total de tokens/custo da sessão filha e preço base do modelo dela; se uma sessão filha trocou de modelo ou usa tier de contexto diferente, a estimativa é aproximada.
 - Se houver mais de 300 sessões filhas ou mais de 10 páginas de 200 mensagens, o resultado é marcado como `(parcial)` no tooltip.
 - Textos fixos em pt-BR (não usa o catálogo de locales do Rune).
-- O widget de limites só cobre OpenCode Go (não há leitura de Claude/GPT).
+- Os widgets de cota só cobrem OpenCode Go (limites) e OpenKodo (plano); não há leitura de Claude/GPT.
+- A chave do OpenKodo precisa ser colada uma vez em Settings porque plugins de GUI do Rune não têm acesso às credenciais de provedores do OpenCode; ela fica no keychain do sistema, isolada por plugin.

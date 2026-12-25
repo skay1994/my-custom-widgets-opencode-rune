@@ -3,6 +3,8 @@ const ui = require("@opencode/ui");
 const F = require("./format");
 const Limits = require("./limits");
 const SessionCost = require("./session-cost");
+const PriceBook = require("./price-book");
+const OpenCodePrices = require("./opencode-prices");
 const OpenKodoPrices = require("./openkodo-prices");
 const OpenKodoQuota = require("./openkodo-quota");
 const Prefs = require("./prefs");
@@ -13,10 +15,16 @@ module.exports = plugin.defineWindow((ctx) => {
   const Sessions = ctx.GetService("Sessions");
   const Secrets = ctx.GetService("Secrets");
   const prefs = Prefs.create(ctx);
+
+  const priceBook = PriceBook.create(ctx);
+  const opencodePrices = OpenCodePrices.create(ctx);
   const openkodo = OpenKodoPrices.create(ctx, prefs);
+  priceBook.register(opencodePrices);
+  priceBook.register(openkodo);
+
   const quota = OpenKodoQuota.create(ctx, prefs);
   const limits = Limits.create(ctx);
-  const sessionCost = SessionCost.create(ctx, { openKodoPrices: openkodo });
+  const sessionCost = SessionCost.create(ctx, { priceBook });
   const clock = ctx.CreateSignal();
   const uiState = ctx.CreateSignal();
   let disposed = false;
@@ -25,6 +33,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let keyEd = null;
   let keyState = { checked: false, has: false };
   let quotaMsg = "";
+  const openSections = { opencode: true, openkodo: true };
 
   function now() {
     try {
@@ -119,7 +128,6 @@ module.exports = plugin.defineWindow((ctx) => {
     else Promise.resolve().then(run);
   }
 
-  // Texto do tooltip e do chip de custo/tokens de uma sessão (cabeçalho da sessão).
   function sessionView(info, compact) {
     const sub = info.subagents && info.subagents.sessions > 0 ? info.subagents : null;
     const scope = sub ? "sessão + subagentes" : "sessão";
@@ -165,7 +173,6 @@ module.exports = plugin.defineWindow((ctx) => {
     return { costText, tokenText, chipText, help: lines.join("\n") };
   }
 
-  // Bloco de um provedor de cota (Go ou Kodo): cabeçalho + linhas 5h/Semana/Mês.
   function meterSection(key, title, viewData, stale) {
     const summaryHelp = viewData.windows.map((w) => w.label + ": " + w.resetHint).join("\n");
     const rows = [
@@ -261,27 +268,22 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
+  function priceStatusText(src) {
+    if (!src) return { text: "Fonte de preços não registrada.", color: "text-weak" };
+    if (!src.enabled) return { text: src.label + ": desligado", color: "text-weak" };
+    if (src.loading) return { text: "Buscando preços — " + src.label + "…", color: "text-weak" };
+    if (src.error) return { text: "Falha ao buscar preços — " + src.label + ": " + src.error, color: "status-danger" };
+    if (src.at) return { text: "Preços — " + src.label + ": " + (src.count || 0) + " modelos · atualizado " + fmtTime(src.at), color: "text-weak" };
+    return { text: "Preços — " + src.label + ": ainda não buscado", color: "text-weak" };
+  }
+
   function renderSettings(view, props) {
     const p = prefs.get();
-    const _v = prefs.changed.Version() + openkodo.changed.Version() + quota.changed.Version() + uiState.Version();
-    const st = openkodo.status();
+    const _v = prefs.changed.Version() + priceBook.changed.Version() + quota.changed.Version() + uiState.Version();
     const qst = quota.status();
     const canSecrets = secretsAvailable();
-
-    let statusText = "Preços do OpenKodo: desligado";
-    let statusColor = "text-weak";
-    if (st.enabled) {
-      if (st.loading) {
-        statusText = "Buscando preços do OpenKodo…";
-      } else if (st.error) {
-        statusText = "Falha ao buscar preços do OpenKodo: " + st.error;
-        statusColor = "status-danger";
-      } else if (st.at) {
-        statusText = "Preços do OpenKodo: " + st.count + " modelos · atualizado " + fmtTime(st.at);
-      } else {
-        statusText = "Preços do OpenKodo: ainda não buscado";
-      }
-    }
+    const ocStatus = priceStatusText(priceBook.status("opencode"));
+    const okStatus = priceStatusText(priceBook.status("openkodo"));
 
     let keyLine = "Chave OpenKodo: ";
     if (!canSecrets) keyLine += "keychain do sistema indisponível (Secrets)";
@@ -330,13 +332,38 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
     ]);
 
-    return ui.col({ key: "sidebar-stats-settings", w: "full", gap: 16 }, [
-      ui.settingsList({ key: "widgets", title: "Widgets ativos" }, [
+    const collapsible = (id, title, body) =>
+      ui.collapsible(
+        {
+          key: "section-" + id,
+          title: title,
+          open: !!openSections[id],
+          arrow: "end",
+          onToggle: (ev) => {
+            openSections[id] = !!(ev && ev.open);
+            try { uiState.Fire(); } catch (e) { /* ignore */ }
+          },
+        },
+        [body],
+      );
+
+    const opencodeBody = ui.col({ key: "section-opencode.body", w: "full", gap: 12 }, [
+      ui.settingsList({ key: "opencode-widgets" }, [
         sw("sidebarGo", "Limites do OpenCode Go — barra lateral", "Bloco 5h/Semana/Mês com reset e hover no rodapé da sidebar.", "widget-sidebar-go"),
-        sw("sidebarKodo", "Cota do OpenKodo — barra lateral", "Bloco 5h/Semana/Mês do plano OpenKodo no rodapé da sidebar.", "widget-sidebar-kodo"),
         sw("headerCost", "Chip de custo/tokens — cabeçalho da sessão", "Custo estimado + tokens totais ao lado do contador de contexto.", "widget-header-cost"),
       ]),
-      ui.settingsList({ key: "openkodo-list", title: "OpenKodo" }, [
+      ui.text(ocStatus.text, { key: "opencode-price-status", size: 12, color: ocStatus.color, wrap: true }),
+      ui.text(
+        "Preços do catálogo local do OpenCode (/api/model), padronizados pelo price-book junto com as demais fontes.",
+        { key: "opencode-price-desc", size: 12, color: "text-weak", wrap: true },
+      ),
+    ]);
+
+    const openkodoBody = ui.col({ key: "section-openkodo.body", w: "full", gap: 12 }, [
+      ui.settingsList({ key: "openkodo-widgets" }, [
+        sw("sidebarKodo", "Cota do OpenKodo — barra lateral", "Bloco 5h/Semana/Mês do plano OpenKodo no rodapé da sidebar.", "widget-sidebar-kodo"),
+      ]),
+      ui.settingsList({ key: "openkodo-prices-list" }, [
         sw(
           "openkodoOnline",
           "Buscar preços do OpenKodo online",
@@ -344,28 +371,33 @@ module.exports = plugin.defineWindow((ctx) => {
           "widget-openkodo-online",
         ),
       ]),
+      ui.row({ key: "prices-status", w: "full", gap: 10, align: "center" }, [
+        ui.text(okStatus.text, { key: "prices-status.text", size: 12, color: okStatus.color, grow: 1, shrink: true, wrap: true }),
+        ui.button({
+          key: "openkodo-refresh",
+          text: "Atualizar preços",
+          variant: "secondary",
+          size: "small",
+          disabled: !p.openkodoOnline || !!(priceBook.status("openkodo") && priceBook.status("openkodo").loading),
+          onPress: () => { if (p.openkodoOnline) openkodo.refresh(); },
+        }),
+      ]),
       ui.col({ key: "openkodo-key", w: "full", gap: 8 }, [
         ui.text("Chave da API OpenKodo", { key: "openkodo-key.title", size: 13, weight: "medium", color: "text-strong" }),
         ui.text(
-          "Usada para consultar a cota em api.openkodo.ai/api/plugin/usage. Fica guardada no keychain do sistema via Secrets do Rune.",
-          { key: "openkodo-key.desc", size: 12, color: "text-weak", wrap: true },
+          "Por que pede outra chave? O OpenCode guarda a chave do provedor openkodo no cofre interno dele e não a expõe a plugins de GUI; o Rune também só oferece ao plugin um keychain isolado (Secrets). Por isso esta chave é salva à parte no keychain do sistema (opencode.plugin.sidebar-stats), só para ler a cota em api.openkodo.ai/api/plugin/usage (somente leitura). Pode colar a mesma chave ok_live_… já usada no OpenCode — ela não é guardada em arquivo nem no Store.",
+          { key: "openkodo-key.why", size: 12, color: "text-weak", wrap: true },
         ),
         fieldNode,
         keyButtons,
         ui.text(keyLine, { key: "openkodo-key.status", size: 12, color: canSecrets ? "text-weak" : "status-warning", wrap: true }),
         ui.text(quotaLine, { key: "openkodo-key.quota", size: 12, color: qst.error ? "status-danger" : "text-weak", wrap: true }),
       ]),
-      ui.row({ key: "prices-status", w: "full", gap: 10, align: "center" }, [
-        ui.text(statusText, { key: "prices-status.text", size: 12, color: statusColor, grow: 1, shrink: true, wrap: true }),
-        ui.button({
-          key: "openkodo-refresh",
-          text: "Atualizar preços agora",
-          variant: "secondary",
-          size: "small",
-          disabled: !p.openkodoOnline || st.loading,
-          onPress: () => { if (p.openkodoOnline) openkodo.refresh(); },
-        }),
-      ]),
+    ]);
+
+    return ui.col({ key: "sidebar-stats-settings", w: "full", gap: 16 }, [
+      collapsible("opencode", "OpenCode", opencodeBody),
+      collapsible("openkodo", "OpenKodo", openkodoBody),
     ]);
   }
 
@@ -401,7 +433,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!p.sidebarKodo) quota.clear();
     }
   });
-  openkodo.changed.Connect(() => sessionCost.invalidate());
+  priceBook.changed.Connect(() => sessionCost.invalidate());
   if (prefs.get().openkodoOnline) openkodo.refresh();
   readKeyState();
 
@@ -411,7 +443,6 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (e) { /* ignore */ }
   }
 
-  // Atualiza countdowns e revalida cota/preços periodicamente.
   if (typeof task !== "undefined" && task && typeof task.spawn === "function") {
     task.spawn(async () => {
       while (!disposed) {

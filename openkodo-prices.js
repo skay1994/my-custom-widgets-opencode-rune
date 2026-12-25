@@ -144,7 +144,17 @@ function create(ctx, prefs) {
     } catch (e) { /* ignore */ }
   }
 
-  return { changed, prices, refresh, clear, status };
+  return {
+    id: "openkodo",
+    label: "OpenKodo (online)",
+    priority: 50,
+    changed,
+    enabled,
+    prices,
+    refresh,
+    clear,
+    status,
+  };
 }
 
 module.exports = { OPENKODO_URL, TTL, modelPrice, parseOpenKodoModels, create };

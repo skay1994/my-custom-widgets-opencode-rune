@@ -1,9 +1,8 @@
 // Cache assíncrono do custo médio por resposta da sessão ativa.
-// Lê o catálogo (/api/model) para os preços e as mensagens de assistente em páginas de 200.
+// Consome o price-book padronizado para os preços e busca as mensagens de assistente em páginas de 200.
 
 const C = require("./cost");
 
-const PRICE_TTL = 5 * 60_000;
 const MAX_PAGES = 10;
 const RETRY_MS = 15_000;
 const MAX_SUBAGENT_SESSIONS = 300;
@@ -13,12 +12,9 @@ function create(ctx, options) {
   const server = ctx.GetService("Server");
   const sessions = ctx.GetService("Sessions");
   const system = ctx.GetService("System");
-  const extraPrices = options && options.openKodoPrices ? options.openKodoPrices : null;
+  const priceBook = options && options.priceBook ? options.priceBook : null;
   const changed = ctx.CreateSignal();
   const entries = new Map();
-  let catalog = null;
-  let catalogAt = 0;
-  let catalogLoading = null;
   let disposed = false;
 
   function now() {
@@ -49,32 +45,13 @@ function create(ctx, options) {
     return e;
   }
 
-  async function loadCatalog() {
-    if (catalog && now() - catalogAt < PRICE_TTL) return catalog;
-    if (catalogLoading) return catalogLoading;
-    catalogLoading = (async () => {
-      try {
-        const res = await server.RequestAsync("GET", "/api/model");
-        if (res && res.ok === true && res.json) {
-          const list = Array.isArray(res.json) ? res.json : Array.isArray(res.json.data) ? res.json.data : null;
-          if (list) {
-            catalog = list;
-            catalogAt = now();
-          }
-        }
-      } catch (e) { /* mantém o último catálogo conhecido */ }
-      catalogLoading = null;
-      return catalog;
-    })();
-    return catalogLoading;
-  }
-
   async function loadPrices() {
-    const [list, extra] = await Promise.all([
-      loadCatalog(),
-      extraPrices && typeof extraPrices.prices === "function" ? extraPrices.prices() : {},
-    ]);
-    return C.buildPriceMap(list, extra || {});
+    if (priceBook && typeof priceBook.getPrices === "function") {
+      try {
+        return await priceBook.getPrices();
+      } catch (e) { /* cai no mapa vazio */ }
+    }
+    return C.buildPriceMap(null);
   }
 
   function enc(text) {

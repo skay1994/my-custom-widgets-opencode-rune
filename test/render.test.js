@@ -359,14 +359,16 @@ test("settings page toggles widgets and online OpenKodo prices", async () => {
   assert.ok(page, "página de Settings registrada");
   const tree = page.render({}, {});
   const nodes = walk(tree);
-  const listTitles = nodes.filter((n) => n.__node === "settingsList").map((n) => n.args[0].title);
-  assert.ok(listTitles.includes("Widgets ativos"));
-  assert.ok(listTitles.includes("OpenKodo"));
+  const sectionTitles = nodes.filter((n) => n.__node === "collapsible").map((n) => n.args[0].title);
+  assert.deepEqual(sectionTitles, ["OpenCode", "OpenKodo"]);
   const titles = nodes.filter((n) => n.__node === "settingsRow").map((n) => n.args[0].title);
   assert.ok(titles.includes("Limites do OpenCode Go — barra lateral"));
   assert.ok(titles.includes("Cota do OpenKodo — barra lateral"));
   assert.ok(titles.includes("Chip de custo/tokens — cabeçalho da sessão"));
   assert.ok(titles.includes("Buscar preços do OpenKodo online"));
+  const texts = nodes.filter((n) => n.__node === "text").map((n) => n.args[0]);
+  assert.ok(texts.some((t) => typeof t === "string" && t.includes("Por que pede outra chave?")));
+  assert.ok(texts.some((t) => typeof t === "string" && t.includes("price-book")));
   const switches = nodes.filter((n) => n.__node === "switch");
   assert.equal(switches.length, 4);
   switches[0].args[0].onChange({ checked: false });
@@ -378,6 +380,47 @@ test("settings page toggles widgets and online OpenKodo prices", async () => {
   await p.flush();
   // Com sidebarGo desligado e sem sessão roteada, a sidebar não mostra o bloco Go.
   assert.equal(sidebar.render({}, {}), undefined);
+});
+
+test("price book merges sources by priority, skips disabled ones and reports status", async () => {
+  const PB = require("../price-book");
+  let ver = 0;
+  const ctx = { CreateSignal: () => ({ Version: () => ver, Fire: () => { ver++; }, Connect: () => ({ Disconnect() {} }) }) };
+  const book = PB.create(ctx);
+  book.register({
+    id: "online",
+    label: "Online",
+    priority: 10,
+    enabled: () => true,
+    prices: async () => ({
+      "p/x": [{ input: 1, output: 2, cache: { read: 0, write: 0 } }],
+      "p/y": [{ input: 5, output: 6, cache: { read: 0, write: 0 } }],
+    }),
+    status: () => ({ count: 2, at: 123, error: null }),
+  });
+  book.register({
+    id: "catalog",
+    label: "Catálogo",
+    priority: 100,
+    enabled: () => true,
+    prices: async () => ({ "p/x": [{ input: 9, output: 9, cache: { read: 0, write: 0 } }] }),
+    status: () => ({ count: 1, at: 456, error: null }),
+  });
+  book.register({
+    id: "off",
+    label: "Desligada",
+    priority: 50,
+    enabled: () => false,
+    prices: async () => ({ "p/z": [{ input: 3, output: 3, cache: { read: 0, write: 0 } }] }),
+    status: () => ({ count: 1, at: 789, error: null }),
+  });
+  const merged = await book.getPrices();
+  assert.equal(merged["p/x"][0].input, 9, "maior prioridade vence");
+  assert.equal(merged["p/y"][0].input, 5, "fonte secundária preenche o que falta");
+  assert.equal(merged["p/z"], undefined, "fonte desligada não entra");
+  assert.equal(book.status("online").count, 2);
+  assert.equal(book.status("off").enabled, false);
+  assert.deepEqual(book.ids(), ["online", "catalog", "off"]);
 });
 
 test("session cost does not fetch while the session is busy", async () => {

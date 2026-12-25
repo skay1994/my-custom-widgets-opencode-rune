@@ -1,6 +1,6 @@
 id = "sidebar-stats"
 name = "Estatísticas da barra"
-version = "0.5.0"
+version = "0.6.0"
 contract = "1.22"
 os = ["windows", "linux"]
 description = "Limites do OpenCode Go e cota do OpenKodo na barra lateral, custo/tokens no cabeçalho da sessão e configuração de widgets no OpenCode Rune, em português."
